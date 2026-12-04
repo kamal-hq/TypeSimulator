@@ -288,10 +288,13 @@ def test_e2e_webview_navigation_guard_blocks_off_origin_and_routes_allowlisted(t
         nav_hook.fire(None, blank_args)
         assert blank_args.Cancel is False
 
-        # Allowlisted GitHub link: cancelled inside WebView, opened in OS browser
+        # Allowlisted GitHub link: cancelled inside WebView, opened asynchronously in OS browser
         gh_args = _FakeNavArgs("https://github.com/kamal-hq/TypeSimulator")
         nav_hook.fire(None, gh_args)
         assert gh_args.Cancel is True
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and not opened:
+            time.sleep(0.01)
         assert opened == ["https://github.com/kamal-hq/TypeSimulator"]
 
         # Untrusted site: cancelled inside WebView AND never opened in OS browser
@@ -305,6 +308,38 @@ def test_e2e_webview_navigation_guard_blocks_off_origin_and_routes_allowlisted(t
             args = _FakeNavArgs(bad)
             nav_hook.fire(None, args)
             assert args.Cancel is True
+        assert opened == ["https://github.com/kamal-hq/TypeSimulator"]
+    finally:
+        bridge.shutdown()
+
+
+def test_navigation_guard_does_not_block_gui_thread_on_slow_browser_launch(tmp_path):
+    """Ensure NavigationStarting returns immediately even if OS browser launch takes 400ms."""
+    opened: list[str] = []
+
+    def slow_opener(url: str) -> None:
+        time.sleep(0.4)
+        opened.append(url)
+
+    bridge = DesktopBridge(
+        storage=LocalStorage(data_dir=tmp_path),
+        url_opener=slow_opener,
+    )
+    fake_win = _FakeNativeWindow()
+    _attach_webview_navigation_guard(fake_win, "http://127.0.0.1:51234", bridge)
+    nav_hook = fake_win.native.webview.NavigationStarting
+
+    try:
+        args = _FakeNavArgs("https://github.com/kamal-hq/TypeSimulator")
+        t0 = time.monotonic()
+        nav_hook.fire(None, args)
+        elapsed = time.monotonic() - t0
+        assert args.Cancel is True
+        assert elapsed < 0.1
+
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and not opened:
+            time.sleep(0.01)
         assert opened == ["https://github.com/kamal-hq/TypeSimulator"]
     finally:
         bridge.shutdown()

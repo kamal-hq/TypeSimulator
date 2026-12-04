@@ -104,21 +104,33 @@ class DesktopBridge:
         )
 
     def shutdown(self) -> None:
+        self._window = None
         self._hotkeys.stop()
         self._engine.shutdown()
 
     # --- Global Hotkey Callbacks ---
 
+    def _dispatch_hotkey(self, action: Callable[[], Any]) -> None:
+        """Run hotkey engine actions off the Windows WH_KEYBOARD_LL hook thread."""
+        threading.Thread(
+            target=action,
+            name="TypeSimulatorHotkeyDispatch",
+            daemon=True,
+        ).start()
+
     def _on_global_start_resume(self) -> None:
-        with self._text_lock:
-            text = self._staged_text
-        self._engine.start_or_resume(text, from_hotkey=True)
+        def _run() -> None:
+            with self._text_lock:
+                text = self._staged_text
+            self._engine.start_or_resume(text, from_hotkey=True)
+
+        self._dispatch_hotkey(_run)
 
     def _on_global_pause(self) -> None:
-        self._engine.pause("Paused via global hotkey")
+        self._dispatch_hotkey(lambda: self._engine.pause("Paused via global hotkey"))
 
     def _on_global_abort(self) -> None:
-        self._engine.abort()
+        self._dispatch_hotkey(self._engine.abort)
 
     # --- Event Push (Python -> JS) ---
 

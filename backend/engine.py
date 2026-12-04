@@ -161,10 +161,11 @@ class TypingEngine:
     def start_or_resume(self, raw_text: str, from_hotkey: bool = False) -> EngineSnapshot:
         """Convenience handler for Start/Resume hotkey (`F9`)."""
         with self._lock:
-            if self._state == "PAUSED":
-                return self.resume(skip_countdown=from_hotkey)
+            should_resume = self._state == "PAUSED"
             if self._state in ("COUNTDOWN", "TYPING"):
                 return self._build_snapshot_locked()
+        if should_resume:
+            return self.resume(skip_countdown=from_hotkey)
         # Global hotkey starts with user's configured countdown (or 0 if configured 0)
         return self.start(raw_text, skip_countdown=False)
 
@@ -285,6 +286,7 @@ class TypingEngine:
         # Phase C: Keystroke loop
         prev_char: Optional[str] = None
         while True:
+            done_snap: Optional[EngineSnapshot] = None
             with self._lock:
                 if self._run_token != token or self._state != "TYPING":
                     return
@@ -292,12 +294,14 @@ class TypingEngine:
                     self._state = "COMPLETED"
                     self._live_wpm = 0
                     done_snap = self._build_snapshot_locked()
-                    self._emit(done_snap, force=True)
-                    return
+                else:
+                    char = self._source[self._cursor]
+                    cfg = self._config
+                    expected_hwnd = self._target_hwnd
 
-                char = self._source[self._cursor]
-                cfg = self._config
-                expected_hwnd = self._target_hwnd
+            if done_snap is not None:
+                self._emit(done_snap, force=True)
+                return
 
             # Active-Window Focus Guard check BEFORE injecting keystroke
             if cfg.focus_guard and expected_hwnd != 0:
