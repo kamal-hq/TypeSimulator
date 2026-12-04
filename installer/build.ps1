@@ -5,7 +5,8 @@
     1. Builds the React/Vite frontend in desktop mode (VITE_RUNTIME_MODE=desktop, relative base).
     2. Generates multi-resolution Windows icon via Pillow.
     3. Bundles Python Engine v2 + PyWebView + frontend/dist via PyInstaller.
-    4. Compiles the standalone Inno Setup installer into installer/output/TypeSimulator-Setup-v2.0.0.exe.
+    4. Runs the frozen-build smoke gate (loopback HTTP 200 + 20s IsHungAppWindow check + clean close).
+    5. Compiles the standalone Inno Setup installer into installer/output/TypeSimulator-Setup-v2.0.1.exe.
 #>
 $ErrorActionPreference = "Stop"
 
@@ -21,9 +22,11 @@ $Root = Split-Path -Parent $PSScriptRoot
 $FrontendDir = Join-Path $Root "frontend"
 $IconScript = Join-Path $PSScriptRoot "make_icon.py"
 $SpecFile = Join-Path $PSScriptRoot "typesimulator.spec"
+$SmokeScript = Join-Path $PSScriptRoot "smoke_test.ps1"
+$FrozenExe = Join-Path $Root "dist\TypeSimulator\TypeSimulator.exe"
 $IssFile = Join-Path $PSScriptRoot "setup.iss"
 
-Write-Host "[1/4] Building frontend (desktop mode)..." -ForegroundColor Cyan
+Write-Host "[1/5] Building frontend (desktop mode)..." -ForegroundColor Cyan
 Push-Location $FrontendDir
 try {
     if (-not (Test-Path "node_modules")) {
@@ -34,10 +37,10 @@ try {
     Pop-Location
 }
 
-Write-Host "[2/4] Generating Windows application icon..." -ForegroundColor Cyan
+Write-Host "[2/5] Generating Windows application icon..." -ForegroundColor Cyan
 Invoke-Checked { python $IconScript } "make_icon.py"
 
-Write-Host "[3/4] Bundling desktop app with PyInstaller..." -ForegroundColor Cyan
+Write-Host "[3/5] Bundling desktop app with PyInstaller..." -ForegroundColor Cyan
 Push-Location $Root
 try {
     Invoke-Checked { python -m PyInstaller --noconfirm --clean $SpecFile } "PyInstaller"
@@ -45,7 +48,10 @@ try {
     Pop-Location
 }
 
-Write-Host "[4/4] Compiling standalone installer with Inno Setup..." -ForegroundColor Cyan
+Write-Host "[4/5] Running frozen-build smoke gate..." -ForegroundColor Cyan
+Invoke-Checked { powershell -NoProfile -ExecutionPolicy Bypass -File $SmokeScript -ExePath $FrozenExe } "Frozen-build smoke gate"
+
+Write-Host "[5/5] Compiling standalone installer with Inno Setup..." -ForegroundColor Cyan
 $Iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $Iscc) {
     $DefaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
