@@ -6,7 +6,7 @@
     2. Generates multi-resolution Windows icon via Pillow.
     3. Bundles Python Engine v2 + PyWebView + frontend/dist via PyInstaller.
     4. Runs the frozen-build smoke gate (loopback HTTP 200 + 20s IsHungAppWindow check + clean close).
-    5. Compiles the standalone Inno Setup installer into installer/output/TypeSimulator-Setup-v2.0.1.exe.
+    5. Compiles the standalone Inno Setup installer into installer/output/TypeSimulator-Setup-v2.0.2.exe.
 #>
 $ErrorActionPreference = "Stop"
 
@@ -65,7 +65,7 @@ if (-not $Iscc) {
 
 Invoke-Checked { & $Iscc $IssFile } "Inno Setup ISCC"
 
-$InstallerOut = Join-Path $PSScriptRoot "output\TypeSimulator-Setup-v2.0.1.exe"
+$InstallerOut = Join-Path $PSScriptRoot "output\TypeSimulator-Setup-v2.0.2.exe"
 if (Test-Path $InstallerOut) {
     $SizeMB = [Math]::Round((Get-Item $InstallerOut).Length / 1MB, 2)
     Write-Host "`nSUCCESS: Built $InstallerOut ($SizeMB MB)" -ForegroundColor Green
