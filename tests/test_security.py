@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -15,6 +17,7 @@ from backend.bridge import (
     is_allowed_external_url,
     serialize_snapshot_for_js,
 )
+from backend.cadence import CadenceGenerator
 from backend.desktop_app import (
     DESKTOP_CSP_REPORT_ONLY,
     LocalStaticServer,
@@ -24,6 +27,8 @@ from backend.desktop_app import (
     resolve_icon_path,
     validate_dev_url,
 )
+from backend.engine import TypingEngine
+from backend.models import TypingConfig
 from backend.storage import (
     LocalStorage,
     MAX_SNIPPETS,
@@ -246,3 +251,135 @@ def test_windows_dark_chrome_safe_noop_on_missing_handle_and_icon_resolves():
     assert apply_windows_dark_chrome(fake_win) is False
     icon = resolve_icon_path()
     assert icon is not None and icon.endswith("icon.ico")
+
+
+def test_bridge_shutdown_detaches_window_before_teardown(tmp_path):
+    """Ensure shutdown clears _window immediately so late evaluate_js calls cannot deadlock teardown."""
+    calls: list[str] = []
+
+    class SlowEvalWindow:
+        def evaluate_js(self, code: str) -> None:
+            calls.append(code)
+
+    bridge = DesktopBridge(storage=LocalStorage(data_dir=tmp_path))
+    bridge._window = SlowEvalWindow()
+    calls.clear()
+
+    bridge.shutdown()
+    assert bridge._window is None
+    # Pushing a snapshot after shutdown must be an instant no-op
+    bridge._push_snapshot(bridge._engine.get_snapshot())
+    assert calls == []
+
+
+def test_hotkey_callbacks_do_not_block_hook_thread_on_slow_evaluate_js(tmp_path):
+    """Global hotkey callbacks must return immediately even if WebView evaluate_js blocks."""
+    eval_started = threading.Event()
+    eval_release = threading.Event()
+
+    class BlockingWindow:
+        def evaluate_js(self, code: str) -> None:
+            eval_started.set()
+            eval_release.wait(timeout=1.5)
+
+    class DummyKb:
+        def type_char(self, char: str) -> None: ...
+        def press_enter(self, shift: bool = False) -> None: ...
+        def press_tab(self) -> None: ...
+        def press_backspace(self) -> None: ...
+
+    class DummyMonitor:
+        def get_active_window(self) -> tuple[int, str]:
+            return (1, "Test")
+
+        def is_elevated(self) -> bool:
+            return False
+
+    bridge = DesktopBridge(storage=LocalStorage(data_dir=tmp_path), window_monitor=DummyMonitor())
+    bridge._engine.shutdown()
+    bridge._engine = TypingEngine(
+        keyboard=DummyKb(),
+        window_monitor=DummyMonitor(),
+        config=TypingConfig(countdown=0, typos_enabled=False),
+    )
+    bridge._engine.subscribe(bridge._push_snapshot)
+    bridge._window = BlockingWindow()
+    bridge.set_staged_text("abc")
+
+    try:
+        for fn in (bridge._on_global_start_resume, bridge._on_global_pause, bridge._on_global_abort):
+            t0 = time.monotonic()
+            fn()
+            assert (time.monotonic() - t0) < 0.1
+            time.sleep(0.02)
+
+        assert eval_started.is_set()
+    finally:
+        eval_release.set()
+        bridge.shutdown()
+
+
+def test_typing_engine_never_invokes_emit_listeners_while_holding_lock():
+    """Confirm _emit runs strictly outside TypingEngine._lock across start_or_resume and completion."""
+    class DummyKb:
+        def type_char(self, char: str) -> None: ...
+        def press_enter(self, shift: bool = False) -> None: ...
+        def press_tab(self) -> None: ...
+        def press_backspace(self) -> None: ...
+
+    class DummyMonitor:
+        def get_active_window(self) -> tuple[int, str]:
+            return (101, "Test")
+
+        def is_elevated(self) -> bool:
+            return False
+
+    class InstantCadence(CadenceGenerator):
+        def compute_delay(self, char: str, prev_char: str | None, config: TypingConfig) -> float:
+            return 0.002
+
+    engine = TypingEngine(
+        keyboard=DummyKb(),
+        window_monitor=DummyMonitor(),
+        cadence=InstantCadence(),
+        config=TypingConfig(countdown=0, typos_enabled=False),
+        emit_interval_sec=0.0,
+    )
+
+    lock_contention_failures: list[str] = []
+
+    def listener(snap) -> None:
+        acquired = False
+        result: list[bool] = []
+
+        def probe() -> None:
+            ok = engine._lock.acquire(timeout=0.3)
+            result.append(ok)
+            if ok:
+                engine._lock.release()
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join(timeout=0.5)
+        acquired = bool(result and result[0])
+        if not acquired:
+            lock_contention_failures.append(snap.state)
+
+    unsub = engine.subscribe(listener)
+    try:
+        engine.start_or_resume("ab", from_hotkey=True)
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and engine.get_snapshot().state != "TYPING":
+            if engine.get_snapshot().state == "COMPLETED":
+                break
+            time.sleep(0.005)
+        engine.pause("test")
+        engine.start_or_resume("ab", from_hotkey=True)
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and engine.get_snapshot().state != "COMPLETED":
+            time.sleep(0.01)
+        assert engine.get_snapshot().state == "COMPLETED"
+        assert lock_contention_failures == []
+    finally:
+        unsub()
+        engine.shutdown()

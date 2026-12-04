@@ -260,6 +260,12 @@ def _attach_webview_navigation_guard(window: Any, allowed_origin: str, bridge: D
     if wv is None:
         return
 
+    def _open_external_async(target_uri: str) -> None:
+        try:
+            bridge.open_external_url(target_uri)
+        except Exception:
+            pass
+
     def _on_navigation_starting(sender: Any, args: Any) -> None:
         try:
             uri = str(args.Uri)
@@ -272,10 +278,12 @@ def _attach_webview_navigation_guard(window: Any, allowed_origin: str, bridge: D
         except Exception:
             pass
         if is_allowed_external_url(uri):
-            try:
-                bridge.open_external_url(uri)
-            except Exception:
-                pass
+            threading.Thread(
+                target=_open_external_async,
+                args=(uri,),
+                name="TypeSimulatorOpenExternal",
+                daemon=True,
+            ).start()
 
     try:
         wv.NavigationStarting += _on_navigation_starting
